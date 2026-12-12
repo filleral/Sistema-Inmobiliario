@@ -165,7 +165,8 @@
                 let totalRecaudadoVal = canonVal - descuentoVal;
 
                 let tipoLiq = p.tipoLiquidacion || 'mensual';
-                let comisionVal = tipoLiq === 'mensual' ? Math.round(canonVal * 0.1) : 0;
+                let comisionVal = tipoLiq === 'mensual' ? Math.round(canonVal * 0.1)
+                    : (tipoLiq === 'otra' ? (Number(p.comision) || 0) : 0);
                 let descPropVal = p.valorDescProp || 0;
                 let gmfVal = p.valor4x1000 || 0;
 
@@ -702,9 +703,12 @@
             }
 
             let tipoLiq = $('#pagoTipoLiquidacion').val();
-            // Comisión de administración: 10% del canon, solo en liquidaciones mensuales
-            // (en liquidaciones anuales/renovación o "no aplica" no se cobra comisión).
-            let comision = (tipoLiq === 'mensual') ? canon * 0.10 : 0;
+            // Comisión de administración: 10% del canon en liquidaciones mensuales;
+            // en anual/renovación o "no aplica" no se cobra; en "otra" la escribe
+            // el usuario (casos que no son ni mensuales ni anuales).
+            ajustarCampoComision();
+            let comision = (tipoLiq === 'mensual') ? canon * 0.10
+                : (tipoLiq === 'otra' ? obtenerValorLimpio($('#pagoComision').val()) : 0);
             // GMF / 4x1000: gravamen bancario opcional, 0.4% (4 x 1.000) del canon,
             // solo se descuenta si el usuario marca la casilla "Descontar GMF".
             let gmf4x1000 = $('#aplicar4x1000').is(':checked') ? canon * 0.004 : 0;
@@ -713,7 +717,14 @@
             // Neto a Consignar al Propietario = canon - comisión - GMF - descuentos propios del propietario
             let netoPropietario = canon - comision - gmf4x1000 - descPropietarioVal;
 
-            $('#pagoComision').val(formatearMonedaInput(Math.round(comision)));
+            if (tipoLiq !== 'otra') {
+                $('#pagoComision').val(formatearMonedaInput(Math.round(comision)));
+            } else {
+                let pct = canon > 0 ? Math.round(comision / canon * 1000) / 10 : 0;
+                $('#ayudaPagoComision').text(comision > 0
+                    ? `Equivale al ${pct.toLocaleString('es-CO')}% del canon. Anote el detalle en Observaciones.`
+                    : 'Escriba el valor de la comisión de la inmobiliaria para este caso.');
+            }
             $('#pagoValor4x1000').val("$ " + formatearMonedaInput(Math.round(gmf4x1000)));
             $('#pagoNetoPropietario').val(netoPropietario >= 0 ? formatearMonedaInput(Math.round(netoPropietario)) : "0");
             // Igual que con el arrendatario: mientras no se toque, lo pagado al
@@ -723,6 +734,27 @@
             }
             actualizarDiferenciaConsignado();
             actualizarDiferenciaPropietario();
+        }
+
+        // La comisión solo se escribe a mano con el tipo "Otra (comisión manual)",
+        // y nunca si el comprobante de egreso ya está grabado (bloqueado).
+        function ajustarCampoComision() {
+            let manual = $('#pagoTipoLiquidacion').val() === 'otra';
+            let bloqueado = $('#pagoTipoLiquidacion').hasClass('campo-bloqueado');
+            let editable = manual && !bloqueado;
+            $('#pagoComision').prop('readonly', !editable)
+                .toggleClass('bg-light', !editable)
+                .toggleClass('campo-bloqueado', manual && bloqueado);
+            $('#labelPagoComision').text(manual ? 'Comisión Inmobiliaria (valor manual) ($)' : 'Comisión Administración (10%) ($)');
+            $('#ayudaPagoComision').toggleClass('d-none', !manual);
+            if (!manual) $('#ayudaPagoComision').text('');
+        }
+
+        function alCambiarTipoLiquidacion() {
+            let manual = $('#pagoTipoLiquidacion').val() === 'otra';
+            if (manual) $('#pagoComision').val('');
+            calcularLiquidacionPropietario();
+            if (manual) $('#pagoComision').trigger('focus');
         }
 
         // true = el Valor Pagado al Propietario se llena solo con el neto.
@@ -856,23 +888,65 @@
         // Calcula la Fecha de Aviso de Vencimiento: 90 días (3 meses) antes del
         // vencimiento del contrato, plazo habitual de preaviso para renovación o
         // terminación de un arriendo. Recibe una fecha ISO (AAAA-MM-DD) y devuelve otra.
-        function calcularFechaAviso(fechaVtoISO) {
-            if (!fechaVtoISO) return '';
-            let d = new Date(fechaVtoISO);
-            d.setDate(d.getDate() - 90);
-            return d.toISOString().split('T')[0];
+        // Si se conoce la fecha inicial y el contrato dura menos de un año, el
+        // aviso se da 30 días antes (90 días antes caería al comienzo del contrato).
+        // El aviso nunca queda antes de la fecha inicial.
+        function calcularFechaAviso(fechaVtoISO, fechaIniISO) {
+            let vto = fechaDesdeISO(fechaVtoISO);
+            if (!vto) return '';
+            let ini = fechaDesdeISO(fechaIniISO);
+            let diasPreaviso = (ini && diasEntre(ini, vto) < 360) ? 30 : 90;
+            let aviso = new Date(vto);
+            aviso.setDate(aviso.getDate() - diasPreaviso);
+            if (ini && aviso < ini) aviso = ini;
+            return fechaISOLocal(aviso);
+        }
+
+        // "AAAA-MM-DD" → Date local (sin desfase de zona horaria); null si no es válida.
+        function fechaDesdeISO(iso) {
+            let p = String(iso || '').slice(0, 10).split('-').map(Number);
+            if (p.length !== 3 || p.some(isNaN) || !p[0]) return null;
+            return new Date(p[0], p[1] - 1, p[2]);
+        }
+
+        // Vencimiento = fecha inicial + N meses - 1 día (ej: 15/01 + 6 meses → 14/07).
+        // Si el mes de llegada es más corto (31 de enero + 1 mes) se toma su último día.
+        function calcularFechaVencimiento(fechaIniISO, meses) {
+            let ini = fechaDesdeISO(fechaIniISO);
+            meses = parseInt(meses, 10);
+            if (!ini || !(meses > 0)) return '';
+            let ultimoDiaMes = new Date(ini.getFullYear(), ini.getMonth() + meses + 1, 0).getDate();
+            let vto = new Date(ini.getFullYear(), ini.getMonth() + meses, Math.min(ini.getDate(), ultimoDiaMes));
+            vto.setDate(vto.getDate() - 1);
+            return fechaISOLocal(vto);
+        }
+
+        // Al abrir un contrato existente: cuántos meses de vigencia tiene según sus
+        // fechas ('' si el vencimiento no corresponde a meses exactos).
+        function mesesDeVigencia(fechaIniISO, fechaVtoISO) {
+            if (!fechaIniISO || !fechaVtoISO) return '';
+            for (let m = 1; m <= 120; m++) {
+                if (calcularFechaVencimiento(fechaIniISO, m) === String(fechaVtoISO).slice(0, 10)) return m;
+            }
+            return '';
         }
 
         function calcularVencimientoDinamico() {
             let fechaIni = $('#valFechaIni').val();
-            if(fechaIni) {
-                let d = new Date(fechaIni);
-                d.setFullYear(d.getFullYear() + 1);
-                d.setDate(d.getDate() - 1);
-                let fechaVto = d.toISOString().split('T')[0];
+            let meses = $('#valDuracionMeses').val();
+            let fechaVto = calcularFechaVencimiento(fechaIni, meses);
+            if (fechaVto) {
                 $('#valFechaVto').val(fechaVto);
-                $('#valFechaAviso').val(calcularFechaAviso(fechaVto));
+                $('#valFechaAviso').val(calcularFechaAviso(fechaVto, fechaIni));
             }
+        }
+
+        // Fecha de vencimiento escrita a mano (vigencia que no es de meses exactos).
+        function alCambiarFechaVencimiento() {
+            let fechaIni = $('#valFechaIni').val();
+            let fechaVto = $('#valFechaVto').val();
+            $('#valDuracionMeses').val(mesesDeVigencia(fechaIni, fechaVto));
+            $('#valFechaAviso').val(calcularFechaAviso(fechaVto, fechaIni));
         }
 
         $(document).ready(function() {
@@ -1337,7 +1411,7 @@
                     diaLimite: $('#valDiaLimite').val(),
                     fechaIni: $('#valFechaIni').val(),
                     fechaVto: $('#valFechaVto').val(),
-                    fechaAviso: $('#valFechaAviso').val() || calcularFechaAviso($('#valFechaVto').val()),
+                    fechaAviso: $('#valFechaAviso').val() || calcularFechaAviso($('#valFechaVto').val(), $('#valFechaIni').val()),
                     canon: "$ " + formatearMonedaInput(rawValCanon),
                     rawCanon: rawValCanon,
                     // Frecuencia con la que paga el arrendatario (Mensual/Anual) y datos
@@ -1350,6 +1424,22 @@
 
                 if(!nuevoObj.contrato || !nuevoObj.arrendatario || !nuevoObj.direccion) {
                     alert('Complete los campos obligatorios.'); return;
+                }
+                if (nuevoObj.fechaIni && nuevoObj.fechaVto && nuevoObj.fechaVto <= nuevoObj.fechaIni) {
+                    alert('La Fecha de Vencimiento debe ser posterior a la Fecha Inicial. Revise la vigencia del contrato.'); return;
+                }
+
+                // Contrato nuevo: avisar si ya hay un contrato ACTIVO grabado para el
+                // mismo inmueble (evita grabar el mismo contrato dos veces).
+                if (idContrato == -1) {
+                    let repetidos = buscarContratosParecidos(nuevoObj);
+                    if (repetidos.length > 0) {
+                        let lista = repetidos.slice(0, 5).map(c => `  • Contrato #${c.contrato} – ${c.arrendatario || ''} – ${c.direccion || ''}`).join('\n');
+                        let continuar = confirm(`ATENCIÓN: parece que este contrato YA FUE GRABADO.\n\nContrato(s) activo(s) con la misma dirección o el mismo arrendatario e inmueble:\n${lista}\n\n` +
+                            `• Si es el mismo contrato, pulse CANCELAR y no lo grabe otra vez.\n` +
+                            `• Si es un contrato nuevo para ese inmueble (por ejemplo, cambió el arrendatario), pulse ACEPTAR y luego marque el contrato anterior como "Retirado".`);
+                        if (!continuar) return;
+                    }
                 }
 
                 // Cambio de canon (incremento): se confirma, y el backend lo deja
@@ -1813,7 +1903,7 @@
                 tbody = `<tr><td colspan="18" class="text-center py-4 text-muted">No se encontraron recibos registrados.</td></tr>`;
             } else {
                 paginados.forEach((p) => {
-                    let badgeLiq = (p.tipoLiquidacion === 'anual') ? 'bg-warning text-dark' : ((p.tipoLiquidacion === 'no_aplica') ? 'bg-secondary text-white' : 'bg-info text-dark');
+                    let badgeLiq = (p.tipoLiquidacion === 'anual') ? 'bg-warning text-dark' : ((p.tipoLiquidacion === 'no_aplica') ? 'bg-secondary text-white' : (p.tipoLiquidacion === 'otra' ? 'bg-primary text-white' : 'bg-info text-dark'));
                     let totalConsignadoNum = Number(p.totalConsignado) || 0;
                     let netoPropNum = Number(p.netoPropietario) || 0;
                     
@@ -2097,7 +2187,8 @@
             $('#valDiaLimite').val(item.diaLimite || '5');
             $('#valFechaIni').val(item.fechaIni || '');
             $('#valFechaVto').val(item.fechaVto || '');
-            $('#valFechaAviso').val(item.fechaAviso || calcularFechaAviso(item.fechaVto));
+            $('#valDuracionMeses').val((item.fechaIni && item.fechaVto) ? mesesDeVigencia(item.fechaIni, item.fechaVto) : 12);
+            $('#valFechaAviso').val(item.fechaAviso || calcularFechaAviso(item.fechaVto, item.fechaIni));
             $('#valFrecuenciaPago').val(item.frecuenciaPago || 'Mensual');
             $('#valFechaRenovacion').val(item.fechaRenovacion || '');
             $('#valValorRenovacion').val(item.rawValorRenovacion ? formatearMonedaInput(item.rawValorRenovacion) : '');
@@ -2107,7 +2198,14 @@
         }
 
         async function eliminarContrato(id) {
-            if(!confirm('¿Está seguro de eliminar este contrato?')) return;
+            let item = datosBase.find(c => c.id == id);
+            let numero = item ? item.contrato : '';
+            let recibos = item ? datosPagos.filter(p => String(p.contrato) === String(item.contrato)).length : 0;
+            let mensaje = `¿Está seguro de eliminar el contrato #${numero}${item && item.arrendatario ? ' – ' + item.arrendatario : ''}?`;
+            if (recibos > 0) {
+                mensaje += `\n\nATENCIÓN: este contrato tiene ${recibos} recibo(s) registrado(s). Si es un contrato repetido, elimine el que NO tiene recibos.`;
+            }
+            if(!confirm(mensaje)) return;
             mostrarCargando(true, 'Eliminando contrato...');
             try {
                 await apiFetch('/contratos/' + id, { method: 'DELETE' });
@@ -2256,6 +2354,7 @@
             };
             CAMPOS_UI_RECIBO_CAJA.forEach(s => bloquearSiTieneValor(s, bloquearCaja));
             CAMPOS_UI_EGRESO.forEach(s => bloquearSiTieneValor(s, bloquearEgreso));
+            ajustarCampoComision();
 
             let $aviso = $('#avisoReciboModal');
             if (bloquearCaja && bloquearEgreso) {
@@ -2269,6 +2368,7 @@
 
         function desbloquearRecibo() {
             CAMPOS_UI_RECIBO_CAJA.concat(CAMPOS_UI_EGRESO).forEach(s => bloquearCampo(s, false));
+            ajustarCampoComision();
             $('#avisoReciboModal').attr('class', 'alert small d-none mb-3').html('');
         }
 
@@ -2424,7 +2524,7 @@
                         <tbody>
                             <tr><td>Canon Base Arriendo Recaudado</td><td class="text-end fw-bold">$ ${(Number(p.canon)||0).toLocaleString()}</td></tr>
                             ${descArrHtml}
-                            <tr><td>Comisión Administración (10%)</td><td class="text-end text-danger">- $ ${(Number(p.comision)||0).toLocaleString()}</td></tr>
+                            <tr><td>${p.tipoLiquidacion === 'otra' ? 'Comisión Inmobiliaria' : 'Comisión Administración (10%)'}</td><td class="text-end text-danger">- $ ${(Number(p.comision)||0).toLocaleString()}</td></tr>
                             <tr><td>Deducción GMF (4x1000)</td><td class="text-end text-danger">- $ ${(Number(p.valor4x1000)||0).toLocaleString()}</td></tr>
                             ${descPropHtml}
                             <tr class="table-primary fw-bold" style="background-color: #0B132B !important; color: #FFFFFF !important;">
@@ -2518,6 +2618,28 @@
             }
         }
 
+        // Texto comparable: sin mayúsculas, tildes, espacios ni signos
+        // ("Cra 5 # 10-20" = "CRA 5 #10 - 20").
+        function textoComparable(t) {
+            return String(t || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/[^a-z0-9]/g, '');
+        }
+
+        // Contratos ACTIVOS que parecen el mismo que se va a grabar: misma
+        // dirección del inmueble, o mismo arrendatario (cédula) con la misma sucursal.
+        function buscarContratosParecidos(nuevo) {
+            let dir = textoComparable(nuevo.direccion);
+            let ced = textoComparable(nuevo.cedulaArr);
+            let suc = textoComparable(nuevo.sucursalArrendatario);
+            return datosBase.filter(c => {
+                if ((c.estado || 'Activo') !== 'Activo') return false;
+                if (String(c.contrato) === String(nuevo.contrato)) return false;
+                let mismaDireccion = dir && textoComparable(c.direccion) === dir;
+                let mismoArrendatario = ced && textoComparable(c.cedulaArr) === ced
+                    && textoComparable(c.sucursalArrendatario) === suc;
+                return mismaDireccion || mismoArrendatario;
+            });
+        }
+
         function prepararNuevoContrato() {
             $('#editIndex').val('-1');
             $('#formContrato')[0].reset();
@@ -2526,6 +2648,7 @@
             let numerosContrato = datosBase.map(c => parseInt(c.contrato) || 0);
             let maxContrato = numerosContrato.length ? Math.max(...numerosContrato) : 0;
             $('#valContrato').val(maxContrato + 1);
+            $('#valDuracionMeses').val(12);
             $('#valFechaAviso').val('');
             $('#valFrecuenciaPago').val('Mensual');
             $('#valFechaRenovacion').val('');
@@ -2604,7 +2727,7 @@
                 return;
             }
 
-            let csv = "\uFEFFArrendatario;Cédula/NIT Arrendatario;Contrato;Sucursal Propietario;Sucursal Arrendatario;Día Límite Pago;Medio Pago Arrendatario;Estado Recibo Arrendatario;Propietario Inmueble;Cédula Propietario;Titular Consignación;Cédula Titular;Banco Propietario;Número de Cuenta;Inmueble / Dirección;Número de Factura;Número Recibo de Caja;Número Comprobante de Egreso;Fecha de Factura;Fecha Recibo;Año;Mes;Canon Base;Motivo Desc. Arrendatario;Descuento Inquilino;Total Recaudado;Valor Consignado Real;Diferencia;Motivo Diferencia;Tipo Liquidación;Comisión Adm (10%);Deducción 4x1000;Concepto Desc. Propietario;Valor Desc. Propietario;Neto a Propietario;Fecha Pago Propietario;Medio Pago Propietario;Estado Consignación Propietario;Observaciones\n";
+            let csv = "\uFEFFArrendatario;Cédula/NIT Arrendatario;Contrato;Sucursal Propietario;Sucursal Arrendatario;Día Límite Pago;Medio Pago Arrendatario;Estado Recibo Arrendatario;Propietario Inmueble;Cédula Propietario;Titular Consignación;Cédula Titular;Banco Propietario;Número de Cuenta;Inmueble / Dirección;Número de Factura;Número Recibo de Caja;Número Comprobante de Egreso;Fecha de Factura;Fecha Recibo;Año;Mes;Canon Base;Motivo Desc. Arrendatario;Descuento Inquilino;Total Recaudado;Valor Consignado Real;Diferencia;Motivo Diferencia;Tipo Liquidación;Comisión Adm;Deducción 4x1000;Concepto Desc. Propietario;Valor Desc. Propietario;Neto a Propietario;Fecha Pago Propietario;Medio Pago Propietario;Estado Consignación Propietario;Observaciones\n";
 
             datosAExportar.forEach(p => {
                 let matchContrato = datosBase.find(c => c.contrato === p.contrato);

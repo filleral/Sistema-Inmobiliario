@@ -710,10 +710,11 @@
                             </div>
                             <div class="col-md-4">
                                 <label class="form-label">Tipo de Liquidación</label>
-                                <select class="form-select" id="pagoTipoLiquidacion" onchange="calcularLiquidacionPropietario()">
+                                <select class="form-select" id="pagoTipoLiquidacion" onchange="alCambiarTipoLiquidacion()">
                                     <option value="mensual">Mensual (Descuenta 10% Adm.)</option>
                                     <option value="anual">Anual / Renovación de Contrato</option>
                                     <option value="no_aplica">No Aplica</option>
+                                    <option value="otra">Otra (comisión manual)</option>
                                 </select>
                             </div>
                             <div class="col-md-4 d-flex align-items-center pt-4">
@@ -723,8 +724,9 @@
                                 </div>
                             </div>
                             <div class="col-md-4">
-                                <label class="form-label">Comisión Administración (10%) ($)</label>
-                                <input type="text" class="form-control bg-light text-danger fw-bold" id="pagoComision" readonly>
+                                <label class="form-label" id="labelPagoComision">Comisión Administración (10%) ($)</label>
+                                <input type="text" class="form-control bg-light text-danger fw-bold" id="pagoComision" readonly oninput="formatearEntradaMoneda(this); calcularLiquidacionPropietario();">
+                                <div class="form-text small d-none" id="ayudaPagoComision"></div>
                             </div>
                             <div class="col-md-3">
                                 <label class="form-label">Deducción 4x1000 ($)</label>
@@ -1010,8 +1012,17 @@
                             </div>
                             <div class="col-md-4"><label class="form-label">Día Límite</label><input type="number" class="form-control" id="valDiaLimite" value="5" min="1" max="31"></div>
                             <div class="col-md-4"><label class="form-label">Fecha Inicial</label><input type="date" class="form-control" id="valFechaIni" onchange="calcularVencimientoDinamico()"></div>
-                            <div class="col-md-4"><label class="form-label">Fecha Vencimiento</label><input type="date" class="form-control bg-light" id="valFechaVto" readonly></div>
-                            <div class="col-md-4"><label class="form-label">Fecha Aviso Vencimiento</label><input type="date" class="form-control bg-light" id="valFechaAviso" readonly title="Se calcula automáticamente: 90 días antes del vencimiento"></div>
+                            <div class="col-md-4">
+                                <label class="form-label">Vigencia (meses)</label>
+                                <input type="number" class="form-control" id="valDuracionMeses" value="12" min="1" max="120" oninput="calcularVencimientoDinamico()">
+                                <div class="form-text small">Normalmente 12. Si se arrienda por menos tiempo, escriba los meses (ej: 6).</div>
+                            </div>
+                            <div class="col-md-4">
+                                <label class="form-label">Fecha Vencimiento</label>
+                                <input type="date" class="form-control" id="valFechaVto" onchange="alCambiarFechaVencimiento()">
+                                <div class="form-text small">Se calcula con la vigencia; también puede escribir una fecha exacta.</div>
+                            </div>
+                            <div class="col-md-4"><label class="form-label">Fecha Aviso Vencimiento</label><input type="date" class="form-control bg-light" id="valFechaAviso" readonly title="Se calcula automáticamente: 90 días antes del vencimiento (30 días si el contrato es de menos de un año)"></div>
                             <div class="col-md-4">
                                 <label class="form-label">Frecuencia de Pago</label>
                                 <select class="form-select" id="valFrecuenciaPago">
