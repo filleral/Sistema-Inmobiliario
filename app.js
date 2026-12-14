@@ -1091,9 +1091,20 @@
             function ponerControlEnMesActual() {
                 $('#controlMes').val(NOMBRES_MESES[new Date().getMonth()]);
                 $('#controlAno').val(new Date().getFullYear());
+                $('#controlFechaCorte').val('');
             }
             ponerControlEnMesActual();
             $('#controlMes, #controlAno, #controlFiltroEstado').on('change', renderizarControlPagos);
+            // Al elegir una fecha de corte se consulta el mes de esa fecha (se
+            // puede cambiar el mes después, ej. corte 10/12 para ver noviembre).
+            $('#controlFechaCorte').on('change', function() {
+                let f = fechaDesdeISO($(this).val());
+                if (f) {
+                    $('#controlMes').val(NOMBRES_MESES[f.getMonth()]);
+                    $('#controlAno').val(f.getFullYear());
+                }
+                renderizarControlPagos();
+            });
             $('#controlBuscar').on('input', renderizarControlPagos);
             $('#btnControlMesActual').on('click', function() { ponerControlEnMesActual(); renderizarControlPagos(); });
             // Se recalcula al abrir la pestaña (por si cambiaron contratos: canon,
@@ -1595,8 +1606,12 @@
             AL_DIA: { texto: 'Al día', clase: 'badge-status-active' },
         };
 
-        function calcularCarteraDelPeriodo(mes, ano) {
-            let hoy = hoySinHora();
+        // fechaCorte (opcional, "AAAA-MM-DD"): calcula el estado como estaba ese
+        // día: los atrasos se cuentan hasta esa fecha y solo valen los pagos
+        // hechos hasta ella. Sin fecha de corte se usa hoy.
+        function calcularCarteraDelPeriodo(mes, ano, fechaCorte) {
+            let corte = fechaDesdeISO(fechaCorte);
+            let hoy = corte || hoySinHora();
             let mesIdx = NOMBRES_MESES.indexOf(mes);
             let finPeriodo = new Date(parseInt(ano, 10), mesIdx + 1, 0);
 
@@ -1617,7 +1632,8 @@
                 .map(c => {
                     let limite = fechaLimiteDelPeriodo(c.diaLimite, mes, ano);
                     let recibos = pagosPorContrato[c.contrato] || [];
-                    let confirmados = recibos.filter(p => (p.estadoArr || 'CONFIRMADO') === 'CONFIRMADO');
+                    let confirmados = recibos.filter(p => (p.estadoArr || 'CONFIRMADO') === 'CONFIRMADO'
+                        && (!corte || !p.fechaPago || String(p.fechaPago).slice(0, 10) <= fechaISOLocal(corte)));
                     let canon = Number(c.rawCanon) || 0;
                     let esperado = confirmados.length ? Math.max(...confirmados.map(p => Number(p.totalConsignado) || 0)) : canon;
                     let recibido = confirmados.reduce((s, p) => s + valorRecibidoDe(p), 0);
@@ -1667,14 +1683,15 @@
         function exportarCarteraCSV() {
             let mes = $('#controlMes').val();
             let ano = $('#controlAno').val();
-            let filas = filtrarCartera(calcularCarteraDelPeriodo(mes, ano), $('#controlFiltroEstado').val(), ($('#controlBuscar').val() || '').toLowerCase());
+            let fechaCorte = $('#controlFechaCorte').val() || fechaISOLocal(hoySinHora());
+            let filas = filtrarCartera(calcularCarteraDelPeriodo(mes, ano, fechaCorte), $('#controlFiltroEstado').val(), ($('#controlBuscar').val() || '').toLowerCase());
             if (filas.length === 0) { alert('No hay registros para exportar con estos filtros.'); return; }
-            let csv = "\uFEFFContrato;Arrendatario;Cédula Arrendatario;Celular;Correo;Dirección Inmueble;Propietario;Mes;Año;Fecha Límite;Estado;Detalle;Canon;Valor Recibido;Saldo Pendiente\n";
+            let csv = "\uFEFFContrato;Arrendatario;Cédula Arrendatario;Celular;Correo;Dirección Inmueble;Propietario;Mes;Año;Fecha de Corte;Fecha Límite;Estado;Detalle;Canon;Valor Recibido;Saldo Pendiente\n";
             filas.forEach(x => {
                 let pendiente = x.estado === 'AL_DIA' ? 0 : (x.estado === 'PARCIAL' ? x.saldo : x.canon);
                 csv += [
                     x.c.contrato, x.c.arrendatario || '', x.c.cedulaArr || '', x.c.celArr || '', x.c.correoArr || '',
-                    x.c.direccion || '', x.c.propietario || '', mes, ano, fechaISOLocal(x.limite),
+                    x.c.direccion || '', x.c.propietario || '', mes, ano, fechaCorte, fechaISOLocal(x.limite),
                     (ETIQUETA_ESTADO_CARTERA[x.estado] || {}).texto || x.estado, x.detalle || '',
                     Math.round(x.canon), Math.round(x.recibido), Math.round(pendiente)
                 ].map(campo => `"${String(campo).replace(/"/g, '""')}"`).join(';') + "\n";
@@ -1683,7 +1700,7 @@
             let link = document.createElement("a");
             link.href = URL.createObjectURL(blob);
             let estado = $('#controlFiltroEstado').val();
-            link.download = `Cobros_Arrendatarios_${mes}_${ano}${estado ? '_' + estado : ''}.csv`;
+            link.download = `Cobros_Arrendatarios_${mes}_${ano}_corte_${fechaCorte}${estado ? '_' + estado : ''}.csv`;
             document.body.appendChild(link);
             link.click();
             document.body.removeChild(link);
@@ -1698,13 +1715,14 @@
             let filtroEstado = $('#controlFiltroEstado').val();
             let texto = ($('#controlBuscar').val() || '').toLowerCase();
 
-            let cartera = calcularCarteraDelPeriodo(mes, ano);
+            let fechaCorte = $('#controlFechaCorte').val() || '';
+            let cartera = calcularCarteraDelPeriodo(mes, ano, fechaCorte);
 
             // Insignia roja en la pestaña: vencidos del MES ACTUAL (sin importar
             // qué período se esté consultando en pantalla).
             let hoy = new Date();
             let mesActual = NOMBRES_MESES[hoy.getMonth()], anoActual = String(hoy.getFullYear());
-            let vencidosHoy = (mes === mesActual && String(ano) === anoActual ? cartera : calcularCarteraDelPeriodo(mesActual, anoActual))
+            let vencidosHoy = (mes === mesActual && String(ano) === anoActual && !fechaCorte ? cartera : calcularCarteraDelPeriodo(mesActual, anoActual))
                 .filter(x => x.estado === 'VENCIDO').length;
             $('#badgeVencidos').text(vencidosHoy).toggleClass('d-none', vencidosHoy === 0);
 
@@ -1712,7 +1730,7 @@
             let saldoTotal = 0;
             cartera.forEach(x => { conteo[x.estado]++; saldoTotal += (x.estado === 'AL_DIA' ? 0 : (x.estado === 'PARCIAL' ? x.saldo : x.canon)); });
             $('#resumenControlCartera').html(`
-                <span class="small fw-bold text-muted me-2">${escaparHTML(mes)} ${escaparHTML(ano)} — ${cartera.length} contratos:</span>
+                <span class="small fw-bold text-muted me-2">${escaparHTML(mes)} ${escaparHTML(ano)}${fechaCorte ? ` <span class="text-primary">(a corte del ${escaparHTML(fechaCorte.split('-').reverse().join('/'))})</span>` : ''} — ${cartera.length} contratos:</span>
                 <span class="badge bg-danger me-1">Vencidos: ${conteo.VENCIDO}</span>
                 <span class="badge bg-warning text-dark me-1">Parciales: ${conteo.PARCIAL}</span>
                 <span class="badge bg-info text-dark me-1">Por vencer: ${conteo.POR_VENCER}</span>
