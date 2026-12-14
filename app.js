@@ -1654,6 +1654,41 @@
                 .sort((a, b) => (ORDEN_ESTADO_CARTERA[a.estado] - ORDEN_ESTADO_CARTERA[b.estado]) || (a.diasParaLimite - b.diasParaLimite));
         }
 
+        function filtrarCartera(cartera, filtroEstado, texto) {
+            return cartera.filter(x => {
+                if (filtroEstado && x.estado !== filtroEstado) return false;
+                if (!texto) return true;
+                return `${x.c.contrato} ${x.c.arrendatario} ${x.c.cedulaArr || ''} ${x.c.direccion || ''} ${x.c.propietario || ''}`.toLowerCase().includes(texto);
+            });
+        }
+
+        // Exporta a Excel (CSV) lo que se ve en "Cobros a Arrendatarios": el
+        // período, el estado y la búsqueda elegidos en pantalla.
+        function exportarCarteraCSV() {
+            let mes = $('#controlMes').val();
+            let ano = $('#controlAno').val();
+            let filas = filtrarCartera(calcularCarteraDelPeriodo(mes, ano), $('#controlFiltroEstado').val(), ($('#controlBuscar').val() || '').toLowerCase());
+            if (filas.length === 0) { alert('No hay registros para exportar con estos filtros.'); return; }
+            let csv = "\uFEFFContrato;Arrendatario;Cédula Arrendatario;Celular;Correo;Dirección Inmueble;Propietario;Mes;Año;Fecha Límite;Estado;Detalle;Canon;Valor Recibido;Saldo Pendiente\n";
+            filas.forEach(x => {
+                let pendiente = x.estado === 'AL_DIA' ? 0 : (x.estado === 'PARCIAL' ? x.saldo : x.canon);
+                csv += [
+                    x.c.contrato, x.c.arrendatario || '', x.c.cedulaArr || '', x.c.celArr || '', x.c.correoArr || '',
+                    x.c.direccion || '', x.c.propietario || '', mes, ano, fechaISOLocal(x.limite),
+                    (ETIQUETA_ESTADO_CARTERA[x.estado] || {}).texto || x.estado, x.detalle || '',
+                    Math.round(x.canon), Math.round(x.recibido), Math.round(pendiente)
+                ].map(campo => `"${String(campo).replace(/"/g, '""')}"`).join(';') + "\n";
+            });
+            let blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+            let link = document.createElement("a");
+            link.href = URL.createObjectURL(blob);
+            let estado = $('#controlFiltroEstado').val();
+            link.download = `Cobros_Arrendatarios_${mes}_${ano}${estado ? '_' + estado : ''}.csv`;
+            document.body.appendChild(link);
+            link.click();
+            document.body.removeChild(link);
+        }
+
         function renderizarControlPagos() {
             if (!$('#controlMes').length) return;
             if (NOMBRES_MESES.indexOf($('#controlMes').val()) === -1) $('#controlMes').val(NOMBRES_MESES[new Date().getMonth()]);
@@ -1686,11 +1721,7 @@
                 <span class="small fw-bold text-danger">Por recaudar: ${formatearPesos(saldoTotal)}</span>
             `);
 
-            let filas = cartera.filter(x => {
-                if (filtroEstado && x.estado !== filtroEstado) return false;
-                if (!texto) return true;
-                return `${x.c.contrato} ${x.c.arrendatario} ${x.c.cedulaArr || ''} ${x.c.direccion || ''} ${x.c.propietario || ''}`.toLowerCase().includes(texto);
-            });
+            let filas = filtrarCartera(cartera, filtroEstado, texto);
 
             let tbody = filas.length === 0
                 ? `<tr><td colspan="10" class="text-center py-4 text-muted">No hay contratos para mostrar.</td></tr>`

@@ -401,7 +401,7 @@
                         </div>
                         <div class="filter-panel">
                             <div class="row g-3 align-items-end">
-                                <div class="col-md-3">
+                                <div class="col-md-2">
                                     <label class="form-label">Mes:</label>
                                     <select id="controlMes" class="form-select">
                                         <option value="Enero">Enero</option><option value="Febrero">Febrero</option><option value="Marzo">Marzo</option>
@@ -428,6 +428,9 @@
                                 <div class="col-md-3">
                                     <label class="form-label">Buscar:</label>
                                     <input type="text" id="controlBuscar" class="form-control" placeholder="Contrato, arrendatario, cédula...">
+                                </div>
+                                <div class="col-md-1">
+                                    <button class="btn btn-outline-success w-100" id="btnExportarCarteraCSV" onclick="exportarCarteraCSV()" title="Exportar esta consulta a Excel"><i class="fas fa-file-excel me-1"></i> CSV</button>
                                 </div>
                                 <div class="col-md-1">
                                     <button class="btn btn-outline-secondary w-100" id="btnControlMesActual" title="Volver al mes actual"><i class="fas fa-calendar-day"></i></button>
