@@ -1094,7 +1094,7 @@
                 $('#controlFechaCorte').val('');
             }
             ponerControlEnMesActual();
-            $('#controlMes, #controlAno, #controlFiltroEstado').on('change', renderizarControlPagos);
+            $('#controlMes, #controlAno, #controlFiltroEstado, #controlFiltroProp').on('change', renderizarControlPagos);
             // Al elegir una fecha de corte se consulta el mes de esa fecha (se
             // puede cambiar el mes después, ej. corte 10/12 para ver noviembre).
             $('#controlFechaCorte').on('change', function() {
@@ -1665,14 +1665,32 @@
                     }
                     if (!confirmados.length && recibos.length) detalle += ' · Tiene recibo PENDIENTE sin confirmar';
 
-                    return { c, limite, estado, detalle, canon, recibido, saldo, diasParaLimite };
+                    // Pago al propietario de este período: PAGADO si algún recibo
+                    // confirmado ya tiene su egreso (hasta la fecha de corte),
+                    // PENDIENTE si ya se recaudó pero no se le ha consignado, y
+                    // SIN_RECAUDO si el arrendatario aún no ha pagado.
+                    let pagadosProp = confirmados.filter(p => (p.estadoProp || 'CONFIRMADO') === 'CONFIRMADO'
+                        && (!corte || !p.fechaProp || String(p.fechaProp).slice(0, 10) <= fechaISOLocal(corte)));
+                    let estadoProp = !confirmados.length ? 'SIN_RECAUDO' : (pagadosProp.length === confirmados.length ? 'PAGADO' : 'PENDIENTE');
+                    let pagadoProp = pagadosProp.reduce((s, p) => s + valorPagadoPropDe(p), 0);
+                    let fechaProp = pagadosProp.map(p => String(p.fechaProp || '').slice(0, 10)).filter(Boolean).sort().pop() || '';
+                    let comprobantes = pagadosProp.map(p => p.numeroComprobanteEgreso).filter(Boolean).join(', ');
+
+                    return { c, limite, estado, detalle, canon, recibido, saldo, diasParaLimite, estadoProp, pagadoProp, fechaProp, comprobantes };
                 })
                 .sort((a, b) => (ORDEN_ESTADO_CARTERA[a.estado] - ORDEN_ESTADO_CARTERA[b.estado]) || (a.diasParaLimite - b.diasParaLimite));
         }
 
-        function filtrarCartera(cartera, filtroEstado, texto) {
+        const ETIQUETA_ESTADO_PROP_CARTERA = {
+            PAGADO: { texto: 'Pagado', clase: 'badge-status-active' },
+            PENDIENTE: { texto: 'Pendiente', clase: 'bg-warning text-dark' },
+            SIN_RECAUDO: { texto: 'Sin recaudo', clase: 'bg-light text-muted border' },
+        };
+
+        function filtrarCartera(cartera, filtroEstado, texto, filtroProp) {
             return cartera.filter(x => {
                 if (filtroEstado && x.estado !== filtroEstado) return false;
+                if (filtroProp && x.estadoProp !== filtroProp) return false;
                 if (!texto) return true;
                 return `${x.c.contrato} ${x.c.arrendatario} ${x.c.cedulaArr || ''} ${x.c.direccion || ''} ${x.c.propietario || ''}`.toLowerCase().includes(texto);
             });
@@ -1684,16 +1702,18 @@
             let mes = $('#controlMes').val();
             let ano = $('#controlAno').val();
             let fechaCorte = $('#controlFechaCorte').val() || fechaISOLocal(hoySinHora());
-            let filas = filtrarCartera(calcularCarteraDelPeriodo(mes, ano, fechaCorte), $('#controlFiltroEstado').val(), ($('#controlBuscar').val() || '').toLowerCase());
+            let filas = filtrarCartera(calcularCarteraDelPeriodo(mes, ano, fechaCorte), $('#controlFiltroEstado').val(), ($('#controlBuscar').val() || '').toLowerCase(), $('#controlFiltroProp').val());
             if (filas.length === 0) { alert('No hay registros para exportar con estos filtros.'); return; }
-            let csv = "\uFEFFContrato;Arrendatario;Cédula Arrendatario;Celular;Correo;Dirección Inmueble;Propietario;Mes;Año;Fecha de Corte;Fecha Límite;Estado;Detalle;Canon;Valor Recibido;Saldo Pendiente\n";
+            let csv = "\uFEFFContrato;Arrendatario;Cédula Arrendatario;Celular;Correo;Dirección Inmueble;Propietario;Mes;Año;Fecha de Corte;Fecha Límite;Estado Arrendatario;Detalle;Canon;Valor Recibido;Saldo Pendiente;Estado Pago Propietario;Valor Pagado Propietario;Fecha Pago Propietario;No. Comprobante Egreso\n";
             filas.forEach(x => {
                 let pendiente = x.estado === 'AL_DIA' ? 0 : (x.estado === 'PARCIAL' ? x.saldo : x.canon);
                 csv += [
                     x.c.contrato, x.c.arrendatario || '', x.c.cedulaArr || '', x.c.celArr || '', x.c.correoArr || '',
                     x.c.direccion || '', x.c.propietario || '', mes, ano, fechaCorte, fechaISOLocal(x.limite),
                     (ETIQUETA_ESTADO_CARTERA[x.estado] || {}).texto || x.estado, x.detalle || '',
-                    Math.round(x.canon), Math.round(x.recibido), Math.round(pendiente)
+                    Math.round(x.canon), Math.round(x.recibido), Math.round(pendiente),
+                    ETIQUETA_ESTADO_PROP_CARTERA[x.estadoProp].texto, x.estadoProp === 'PAGADO' ? Math.round(x.pagadoProp) : '',
+                    x.fechaProp, x.comprobantes
                 ].map(campo => `"${String(campo).replace(/"/g, '""')}"`).join(';') + "\n";
             });
             let blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
@@ -1739,10 +1759,19 @@
                 <span class="small fw-bold text-danger">Por recaudar: ${formatearPesos(saldoTotal)}</span>
             `);
 
-            let filas = filtrarCartera(cartera, filtroEstado, texto);
+            let conteoProp = { PAGADO: 0, PENDIENTE: 0, SIN_RECAUDO: 0 };
+            cartera.forEach(x => conteoProp[x.estadoProp]++);
+            $('#resumenControlCartera').append(`
+                <div class="mt-2"><span class="small fw-bold text-muted me-2">Pagos a propietarios:</span>
+                <span class="badge badge-status-active me-1">Pagados: ${conteoProp.PAGADO}</span>
+                <span class="badge bg-warning text-dark me-1">Pendientes por pagar: ${conteoProp.PENDIENTE}</span>
+                <span class="badge bg-light text-muted border me-1">Sin recaudo: ${conteoProp.SIN_RECAUDO}</span></div>
+            `);
+
+            let filas = filtrarCartera(cartera, filtroEstado, texto, $('#controlFiltroProp').val());
 
             let tbody = filas.length === 0
-                ? `<tr><td colspan="10" class="text-center py-4 text-muted">No hay contratos para mostrar.</td></tr>`
+                ? `<tr><td colspan="11" class="text-center py-4 text-muted">No hay contratos para mostrar.</td></tr>`
                 : filas.map(x => {
                     let et = ETIQUETA_ESTADO_CARTERA[x.estado];
                     let porCobrar = x.estado === 'AL_DIA' ? 0 : (x.estado === 'PARCIAL' ? x.saldo : x.canon);
@@ -1756,6 +1785,7 @@
                             <td>${formatearPesos(x.canon)}</td>
                             <td class="fw-bold text-success">${formatearPesos(x.recibido)}</td>
                             <td class="fw-bold ${porCobrar > 0 ? 'text-danger' : 'text-muted'}">${formatearPesos(porCobrar)}</td>
+                            <td><span class="badge ${ETIQUETA_ESTADO_PROP_CARTERA[x.estadoProp].clase}">${ETIQUETA_ESTADO_PROP_CARTERA[x.estadoProp].texto}</span>${x.estadoProp === 'PAGADO' && x.comprobantes ? `<br><span class="small text-muted">${escaparHTML(x.comprobantes)}</span>` : ''}</td>
                             <td class="small">${escaparHTML(x.detalle)}</td>
                             <td class="text-center">
                                 ${x.estado === 'AL_DIA' ? '' : `<button class="btn btn-outline-success btn-action" onclick="registrarReciboDesdeControl(${Number(x.c.id)})" title="Registrar recibo de este período"><i class="fas fa-receipt"></i></button>`}
