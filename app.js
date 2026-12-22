@@ -1622,7 +1622,11 @@
             });
 
             return datosBase
-                .filter(c => (c.estado || 'Activo') === 'Activo' && (c.frecuenciaPago || 'Mensual') !== 'Anual')
+                // TODOS los contratos activos. (Antes se excluían los "Anual", pero
+                // ese dato viene de la columna "CONDICION ADMON" del Excel, que es la
+                // forma de cobrar la administración, no la del canon: esos
+                // arrendatarios también pagan cada mes.)
+                .filter(c => (c.estado || 'Activo') === 'Activo')
                 .filter(c => {
                     // No se cobra un período anterior al inicio del contrato
                     if (!c.fechaIni) return true;
@@ -1704,12 +1708,12 @@
             let fechaCorte = $('#controlFechaCorte').val() || fechaISOLocal(hoySinHora());
             let filas = filtrarCartera(calcularCarteraDelPeriodo(mes, ano, fechaCorte), $('#controlFiltroEstado').val(), ($('#controlBuscar').val() || '').toLowerCase(), $('#controlFiltroProp').val());
             if (filas.length === 0) { alert('No hay registros para exportar con estos filtros.'); return; }
-            let csv = "\uFEFFContrato;Arrendatario;Cédula Arrendatario;Celular;Correo;Dirección Inmueble;Propietario;Mes;Año;Fecha de Corte;Fecha Límite;Estado Arrendatario;Detalle;Canon;Valor Recibido;Saldo Pendiente;Estado Pago Propietario;Valor Pagado Propietario;Fecha Pago Propietario;No. Comprobante Egreso\n";
+            let csv = "\uFEFFContrato;Arrendatario;Cédula Arrendatario;Celular;Correo;Dirección Inmueble;Propietario;Condición Adm.;Mes;Año;Fecha de Corte;Fecha Límite;Estado Arrendatario;Detalle;Canon;Valor Recibido;Saldo Pendiente;Estado Pago Propietario;Valor Pagado Propietario;Fecha Pago Propietario;No. Comprobante Egreso\n";
             filas.forEach(x => {
                 let pendiente = x.estado === 'AL_DIA' ? 0 : (x.estado === 'PARCIAL' ? x.saldo : x.canon);
                 csv += [
                     x.c.contrato, x.c.arrendatario || '', x.c.cedulaArr || '', x.c.celArr || '', x.c.correoArr || '',
-                    x.c.direccion || '', x.c.propietario || '', mes, ano, fechaCorte, fechaISOLocal(x.limite),
+                    x.c.direccion || '', x.c.propietario || '', x.c.frecuenciaPago || 'Mensual', mes, ano, fechaCorte, fechaISOLocal(x.limite),
                     (ETIQUETA_ESTADO_CARTERA[x.estado] || {}).texto || x.estado, x.detalle || '',
                     Math.round(x.canon), Math.round(x.recibido), Math.round(pendiente),
                     ETIQUETA_ESTADO_PROP_CARTERA[x.estadoProp].texto, x.estadoProp === 'PAGADO' ? Math.round(x.pagadoProp) : '',
@@ -1759,6 +1763,10 @@
                 <span class="small fw-bold text-danger">Por recaudar: ${formatearPesos(saldoTotal)}</span>
             `);
 
+            let totalActivos = datosBase.filter(c => (c.estado || 'Activo') === 'Activo').length;
+            if (totalActivos > cartera.length) {
+                $('#resumenControlCartera').append(`<div class="small text-muted mt-1"><i class="fas fa-circle-info me-1"></i>Hay ${totalActivos} contratos activos; ${totalActivos - cartera.length} no aparecen porque su Fecha Inicial es posterior a ${escaparHTML(mes)} ${escaparHTML(ano)}.</div>`);
+            }
             let conteoProp = { PAGADO: 0, PENDIENTE: 0, SIN_RECAUDO: 0 };
             cartera.forEach(x => conteoProp[x.estadoProp]++);
             $('#resumenControlCartera').append(`
@@ -1778,7 +1786,7 @@
                     return `
                         <tr>
                             <td><strong style="color: var(--brand-navy);">#${escaparHTML(x.c.contrato)}</strong></td>
-                            <td><strong>${escaparHTML(x.c.arrendatario)}</strong><br><span class="small text-muted">${escaparHTML(x.c.direccion || '')}</span></td>
+                            <td><strong>${escaparHTML(x.c.arrendatario)}</strong>${x.c.frecuenciaPago === 'Anual' ? ' <span class="badge bg-warning text-dark" style="font-size:0.6rem;" title="Condición de administración anual">ADM. ANUAL</span>' : ''}<br><span class="small text-muted">${escaparHTML(x.c.direccion || '')}</span></td>
                             <td>${escaparHTML(x.c.celArr || '-')}</td>
                             <td>${escaparHTML(fechaISOLocal(x.limite))}<br><span class="small text-muted">Día ${escaparHTML(x.c.diaLimite || '5')}</span></td>
                             <td><span class="badge ${et.clase}">${et.texto}</span></td>
