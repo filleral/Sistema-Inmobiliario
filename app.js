@@ -740,7 +740,7 @@
         // y nunca si el comprobante de egreso ya está grabado (bloqueado).
         function ajustarCampoComision() {
             let manual = $('#pagoTipoLiquidacion').val() === 'otra';
-            let bloqueado = $('#pagoTipoLiquidacion').hasClass('campo-bloqueado');
+            let bloqueado = $('#pagoEstadoProp').hasClass('campo-bloqueado');
             let editable = manual && !bloqueado;
             $('#pagoComision').prop('readonly', !editable)
                 .toggleClass('bg-light', !editable)
@@ -748,6 +748,25 @@
             $('#labelPagoComision').text(manual ? 'Comisión Inmobiliaria (valor manual) ($)' : 'Comisión Administración (10%) ($)');
             $('#ayudaPagoComision').toggleClass('d-none', !manual);
             if (!manual) $('#ayudaPagoComision').text('');
+        }
+
+        // El Tipo de Liquidación del recibo es FIJO: sale del contrato (campo
+        // "Tipo de Liquidación (Condición Adm.)", columna CONDICION ADMON del Excel).
+        function tipoLiquidacionDeContrato(c) {
+            let t = String((c && c.frecuenciaPago) || '').trim().toLowerCase();
+            if (t.startsWith('anual')) return 'anual';
+            if (t.startsWith('otra')) return 'otra';
+            if (t.startsWith('no')) return 'no_aplica';
+            return 'mensual';
+        }
+
+        function ponerTipoLiquidacionDelContrato(numeroContrato) {
+            let c = datosBase.find(x => String(x.contrato) === String(numeroContrato));
+            let tipo = tipoLiquidacionDeContrato(c);
+            if ($('#pagoTipoLiquidacion').val() !== tipo) {
+                $('#pagoTipoLiquidacion').val(tipo);
+                if (tipo === 'otra') $('#pagoComision').val('');
+            }
         }
 
         function alCambiarTipoLiquidacion() {
@@ -1174,6 +1193,7 @@
                 $('#pagoSucursalArr').val($(this).data('sucursalarr') || '');
                 $('#pagoDireccionInmueble').val($(this).data('direccion'));
                 ponerCanonDelContratoEnRecibo(Number($(this).data('canon')) || 0);
+                ponerTipoLiquidacionDelContrato($(this).data('contrato'));
                 if (modoNuevoRecibo && !($('#pagoValorConsignado').val() || '').trim()) valorConsignadoAutomatico = true;
                 $('#sugerenciasCedula').hide();
                 calcularLiquidacionPropietario();
@@ -1680,7 +1700,10 @@
                     let fechaProp = pagadosProp.map(p => String(p.fechaProp || '').slice(0, 10)).filter(Boolean).sort().pop() || '';
                     let comprobantes = pagadosProp.map(p => p.numeroComprobanteEgreso).filter(Boolean).join(', ');
 
-                    return { c, limite, estado, detalle, canon, recibido, saldo, diasParaLimite, estadoProp, pagadoProp, fechaProp, comprobantes };
+                    let recibosCaja = confirmados.map(p => p.numeroReciboCaja).filter(Boolean).join(', ');
+                    let fechaPagoArr = confirmados.map(p => String(p.fechaPago || '').slice(0, 10)).filter(Boolean).sort().pop() || '';
+
+                    return { c, limite, estado, detalle, canon, recibido, saldo, diasParaLimite, estadoProp, pagadoProp, fechaProp, comprobantes, recibosCaja, fechaPagoArr };
                 })
                 .sort((a, b) => (ORDEN_ESTADO_CARTERA[a.estado] - ORDEN_ESTADO_CARTERA[b.estado]) || (a.diasParaLimite - b.diasParaLimite));
         }
@@ -1708,16 +1731,17 @@
             let fechaCorte = $('#controlFechaCorte').val() || fechaISOLocal(hoySinHora());
             let filas = filtrarCartera(calcularCarteraDelPeriodo(mes, ano, fechaCorte), $('#controlFiltroEstado').val(), ($('#controlBuscar').val() || '').toLowerCase(), $('#controlFiltroProp').val());
             if (filas.length === 0) { alert('No hay registros para exportar con estos filtros.'); return; }
-            let csv = "\uFEFFContrato;Arrendatario;Cédula Arrendatario;Celular;Correo;Dirección Inmueble;Propietario;Condición Adm.;Mes;Año;Fecha de Corte;Fecha Límite;Estado Arrendatario;Detalle;Canon;Valor Recibido;Saldo Pendiente;Estado Pago Propietario;Valor Pagado Propietario;Fecha Pago Propietario;No. Comprobante Egreso\n";
+            let csv = "\uFEFFContrato;Arrendatario;Cédula Arrendatario;Propietario;Cédula Propietario;Titular a Consignar;Cédula Titular;Banco;Cuenta;Tipo Liquidación;Mes;Año;Fecha de Corte;Estado Arrendatario;Canon;Valor Recibido;Saldo Pendiente;No. Recibo de Caja;Fecha Pago Arrendatario;Estado Pago Propietario;Valor Pagado Propietario;Fecha Pago Propietario;No. Comprobante Egreso;Detalle\n";
             filas.forEach(x => {
                 let pendiente = x.estado === 'AL_DIA' ? 0 : (x.estado === 'PARCIAL' ? x.saldo : x.canon);
                 csv += [
-                    x.c.contrato, x.c.arrendatario || '', x.c.cedulaArr || '', x.c.celArr || '', x.c.correoArr || '',
-                    x.c.direccion || '', x.c.propietario || '', x.c.frecuenciaPago || 'Mensual', mes, ano, fechaCorte, fechaISOLocal(x.limite),
-                    (ETIQUETA_ESTADO_CARTERA[x.estado] || {}).texto || x.estado, x.detalle || '',
-                    Math.round(x.canon), Math.round(x.recibido), Math.round(pendiente),
+                    x.c.contrato, x.c.arrendatario || '', x.c.cedulaArr || '',
+                    x.c.propietario || '', x.c.cedulaProp || '', x.c.titularConsignar || x.c.propietario || '', x.c.cedulaTitular || x.c.cedulaProp || '',
+                    x.c.bancoProp || '', x.c.cuentaProp || '', x.c.frecuenciaPago || 'Mensual', mes, ano, fechaCorte,
+                    (ETIQUETA_ESTADO_CARTERA[x.estado] || {}).texto || x.estado,
+                    Math.round(x.canon), Math.round(x.recibido), Math.round(pendiente), x.recibosCaja, x.fechaPagoArr,
                     ETIQUETA_ESTADO_PROP_CARTERA[x.estadoProp].texto, x.estadoProp === 'PAGADO' ? Math.round(x.pagadoProp) : '',
-                    x.fechaProp, x.comprobantes
+                    x.fechaProp, x.comprobantes, x.detalle || ''
                 ].map(campo => `"${String(campo).replace(/"/g, '""')}"`).join(';') + "\n";
             });
             let blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
@@ -1955,6 +1979,7 @@
             $('#pagoSucursalArr').val(c.sucursalArrendatario || '');
             $('#pagoDireccionInmueble').val(c.direccion || '');
             ponerCanonDelContratoEnRecibo(Number(c.rawCanon) || 0);
+            ponerTipoLiquidacionDelContrato(c.contrato);
             valorConsignadoAutomatico = true;
             calcularLiquidacionPropietario();
             intentarCargarPagoExistente();
@@ -2373,7 +2398,10 @@
             $('#pagoAno').val(p.ano || 2026);
             $('#pagoFormaPago').val(p.formaPago || 'AV VILLAS');
             $('#pagoEstadoArr').val(p.estadoArr || 'CONFIRMADO');
-            $('#pagoTipoLiquidacion').val(p.tipoLiquidacion || 'mensual');
+            // Comprobante de egreso ya grabado: conserva su liquidación. Si no,
+            // se usa la del contrato (fija).
+            let egresoGrabado = (p.estadoProp || 'CONFIRMADO') === 'CONFIRMADO' && !!(p.numeroComprobanteEgreso || '').trim();
+            $('#pagoTipoLiquidacion').val((egresoGrabado || !contratoRelacionado) ? (p.tipoLiquidacion || 'mensual') : tipoLiquidacionDeContrato(contratoRelacionado));
             $('#aplicar4x1000').prop('checked', (p.valor4x1000 > 0));
             // Canon: un recibo ya COBRADO (CONFIRMADO) conserva el canon con el que
             // se cobró. Uno PENDIENTE (ej. creado desde el Excel con un canon viejo)
@@ -2389,7 +2417,7 @@
             $('#pagoConceptoDescArr').val(p.conceptoDescArr || '');
             $('#pagoDescuento').val(formatearMonedaInput(p.descuento || 0));
             $('#pagoTotalConsignado').val(formatearMonedaInput(p.totalConsignado || 0));
-            $('#pagoComision').val(formatearMonedaInput(p.comision || 0));
+            $('#pagoComision').val(($('#pagoTipoLiquidacion').val() === 'otra' && p.tipoLiquidacion !== 'otra') ? '' : formatearMonedaInput(p.comision || 0));
             $('#pagoValor4x1000').val("$ " + formatearMonedaInput(p.valor4x1000 || 0));
             $('#pagoConceptoDescProp').val(p.conceptoDescProp || '');
             $('#pagoValorDescProp').val(formatearMonedaInput(p.valorDescProp || 0));
@@ -2422,7 +2450,7 @@
         const CAMPOS_UI_RECIBO_CAJA = ['#inputBusquedaCedula', '#pagoNumeroDocumento', '#pagoNumeroFactura', '#pagoFechaFactura', '#pagoNumeroReciboCaja',
             '#pagoFechaPago', '#pagoMes', '#pagoAno', '#pagoFormaPago', '#pagoEstadoArr', '#pagoConceptoDescArr', '#pagoDescuento',
             '#pagoValorConsignado', '#pagoMotivoDiferencia'];
-        const CAMPOS_UI_EGRESO = ['#pagoTitularConsignar', '#pagoCedulaTitular', '#pagoBancoProp', '#pagoCuentaProp', '#pagoTipoLiquidacion',
+        const CAMPOS_UI_EGRESO = ['#pagoTitularConsignar', '#pagoCedulaTitular', '#pagoBancoProp', '#pagoCuentaProp',
             '#aplicar4x1000', '#pagoConceptoDescProp', '#pagoValorDescProp', '#pagoFechaProp', '#pagoFormaProp', '#pagoEstadoProp',
             '#pagoNumeroComprobanteEgreso', '#pagoValorPagadoProp', '#pagoMotivoDiferenciaProp'];
 
@@ -2755,7 +2783,7 @@
                 return;
             }
 
-            let csv = "\uFEFFItem;No. Contrato;No. Estudio;Sucursal Propietario;Sucursal Arrendatario;Estado;Arrendatario;Cédula/NIT Arrendatario;Celular Arrendatario;Correo Arrendatario;Codeudor;Cédula/NIT Codeudor;Celular Codeudor;Correo Codeudor;Propietario;Cédula Propietario;Celular Propietario;Correo Propietario;Titular a Consignar;Cédula Titular;Banco Propietario;Cuenta Propietario;Dirección Inmueble;Valor Canon;Día Límite;Fecha Inicial;Fecha Vencimiento;Fecha Aviso Vencimiento;Frecuencia de Pago;Fecha Próxima Renovación;Valor Renovación\n";
+            let csv = "\uFEFFItem;No. Contrato;No. Estudio;Sucursal Propietario;Sucursal Arrendatario;Estado;Arrendatario;Cédula/NIT Arrendatario;Celular Arrendatario;Correo Arrendatario;Codeudor;Cédula/NIT Codeudor;Celular Codeudor;Correo Codeudor;Propietario;Cédula Propietario;Celular Propietario;Correo Propietario;Titular a Consignar;Cédula Titular;Banco Propietario;Cuenta Propietario;Dirección Inmueble;Valor Canon;Día Límite;Fecha Inicial;Fecha Vencimiento;Fecha Aviso Vencimiento;Tipo Liquidación (Condición Adm.);Fecha Próxima Renovación;Valor Renovación\n";
             
             datosAExportar.forEach(item => {
                 let fila = [
